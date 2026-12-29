@@ -1,0 +1,7 @@
+[package]
+name = "s3"
+version = "0.1.0"
+terium = "0.7"
+description = "Files in Amazon S3, Cloudflare R2 and other object storage for Tetramorium"
+license = "MIT OR Apache-2.0"
+repository = "github.com/bllyanos/tetramorium-s3"

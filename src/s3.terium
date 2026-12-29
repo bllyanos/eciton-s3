@@ -1,0 +1,262 @@
+# Files in Amazon S3, Cloudflare R2, and every other storage that speaks the same protocol. A file there is an *object*
+# in a *bucket*, and its name is a *key*, like `photos/1.jpg`.
+#
+# ```terium
+# #| import s3
+# fn work(bucket: Bucket) Result[Void, String] do
+#   s3.put(bucket, "notes/1.txt", b"hello", "text/plain")?
+#   io.print(s3.get(bucket, "notes/1.txt")?)
+#   # A link that works for five minutes, for the browser of somebody who may see it.
+#   io.print(s3.url(bucket, "notes/1.txt", 300_000))
+#   s3.delete(bucket, "notes/1.txt")
+# end
+# #| fn main(), do: io.print(strings.length(s3.url(s3.Bucket(endpoint: "https://s3.eu-central-1.amazonaws.com", region: "eu-central-1", name: "a", access_key: "k", secret_key: "s"), "b", 1000)) > 100)
+# ```
+#
+# Requests are signed with AWS Signature Version 4. Every key is possible, also with spaces and other characters.
+
+import bytes
+import crypto
+import files
+import http
+import lists
+import options
+import regex
+import results
+import strings
+import time
+import urls
+
+## A bucket, and what is needed to use it.
+##
+## | Storage | `endpoint` | `region` |
+## | --- | --- | --- |
+## | Amazon S3 | `https://s3.eu-central-1.amazonaws.com` | `eu-central-1` |
+## | Cloudflare R2 | `https://<account>.r2.cloudflarestorage.com` | `auto` |
+## | SeaweedFS, Garage, MinIO | `http://localhost:8333` | what it is set to |
+pub struct Bucket do
+  endpoint: String
+  region: String
+  name: String
+  access_key: String
+  secret_key: String
+  ## With temporary credentials.
+  session_token: Option[String] = None
+  ## Whether the name of the bucket belongs into the host, like `photos.s3.amazonaws.com`, and not into the path.
+  in_host: Bool = false
+  ## For one request, in milliseconds.
+  timeout: Int = 60_000
+end
+
+## An object in a list. `changed` is a timestamp in milliseconds.
+pub struct Object do
+  key: String
+  size: Int
+  changed: Int
+  etag: String
+end
+
+# ---- one object
+
+## Stores an object, and replaces an old one with this key. `kind` is what a browser gets as its content type, like
+## `image/png`.
+pub fn put(bucket: Bucket, key: String, data: Bytes, kind: String) Result[Void, String] do
+  answer(bucket, key, http.send(request(bucket, "PUT", key, [], [("content-type", kind)], Some(data))?))?
+  Ok()
+end
+
+## Returns the content of an object, or `None` if there is no such key.
+pub fn get(bucket: Bucket, key: String) Result[Option[Bytes], String] do
+  response = http.send(request(bucket, "GET", key, [], [], Some(b""))?)
+  if status_of(response) == 404 and code_of(response) == Some("NoSuchKey") do return Ok(None) end
+  Ok(Some(answer(bucket, key, response)?.body))
+end
+
+## Whether there is an object with this key.
+pub fn exists(bucket: Bucket, key: String) Result[Bool, String] do
+  # An answer to HEAD has no body, so it cannot say more than this.
+  response = http.send(request(bucket, "HEAD", key, [], [], Some(b""))?)
+  if status_of(response) == 404 do return Ok(false) end
+  answer(bucket, key, response)?
+  Ok(true)
+end
+
+## Deletes an object. It is no mistake if there is none.
+pub fn delete(bucket: Bucket, key: String) Result[Void, String] do
+  answer(bucket, key, http.send(request(bucket, "DELETE", key, [], [], Some(b""))?))?
+  Ok()
+end
+
+## Stores a file, piece by piece, so it can be larger than the memory. The storage takes up to 5 GB like that. The content
+## type comes from the name of the key.
+pub fn upload(bucket: Bucket, key: String, path: String) Result[Void, String] do
+  # The hash of a large file would mean to read it twice. Over TLS nobody can change it on the way.
+  answer(bucket, key, http.upload(request(bucket, "PUT", key, [], [("content-type", http.kind_of(key))], None)?, path))?
+  Ok()
+end
+
+## Writes an object into a file, piece by piece, and returns its size. The file is only there once it is complete.
+pub fn download(bucket: Bucket, key: String, path: String) Result[Int, String] do
+  part = path + ".part"
+  _ = files.delete(part)
+  asked = request(bucket, "GET", key, [], [], Some(b""))?
+  done = files.open(part, Writing) |> results.then(file -> do
+    got = http.fold_answer(asked, 0, (size, piece) -> do
+      call Write(piece) on file?
+      Ok(size + bytes.length(piece))
+    end)
+    cast Close() on file
+    response, size = got?
+    if response.status != 200 do return Err("#{bucket.name}/#{key}: the storage answered with status #{response.status}") end
+    files.rename(part, path)?
+    Ok(size)
+  end)
+  if results.is_err(done) do _ = files.delete(part) end
+  done
+end
+
+# ---- links
+
+## Returns a link with which anybody can get the object, without credentials, until `lifetime` milliseconds are over. Seven
+## days are the most. This only calculates, and does not ask the storage.
+pub fn url(bucket: Bucket, key: String, lifetime: Int) String, do: signed_url(bucket, "GET", key, lifetime, time.now())
+
+## Returns a link to which a browser can send one file with `PUT`, so it does not go through your server. The storage has to
+## allow your site in its CORS rules. The link does not limit the size or the kind of the file.
+pub fn upload_url(bucket: Bucket, key: String, lifetime: Int) String, do: signed_url(bucket, "PUT", key, lifetime, time.now())
+
+## A link for any method, as if it was made at this moment. This is for tests.
+pub fn signed_url(bucket: Bucket, method: String, key: String, lifetime: Int, now: Int) String do
+  base, host, path = place_of(bucket, key)
+  stamp = stamp_of(now)
+  most = 604_800
+  seconds = if lifetime / 1000 > most do most elsif lifetime < 1000 do 1 else lifetime / 1000 end
+  token = match bucket.session_token do
+    Some(token) -> [("X-Amz-Security-Token", token)]
+    None -> []
+  end
+  query = [
+    ("X-Amz-Algorithm", "AWS4-HMAC-SHA256"),
+    ("X-Amz-Credential", bucket.access_key + "/" + scope_of(bucket, stamp)),
+    ("X-Amz-Date", stamp),
+    ("X-Amz-Expires", strings.from(seconds)),
+    ("X-Amz-SignedHeaders", "host"),
+  ] + token
+  signature = sign(bucket, stamp, method, path, query, [("host", host)], UNSIGNED)
+  "#{base}#{path}?#{query_text(query)}&X-Amz-Signature=#{signature}"
+end
+
+# ---- many objects
+
+## Returns all objects whose key begins with `prefix`, in the order of their keys. `""` is for all. With very many
+## of them, `fold` needs less memory.
+pub fn list(bucket: Bucket, prefix: String) Result[List[Object], String], do: fold(bucket, prefix, [], (all, some) -> Ok(all + some))
+
+## Goes through the objects in pieces of up to 1,000. An `Err` of `f` ends it.
+pub fn fold[A](bucket: Bucket, prefix: String, first: A, f: fn(A, List[Object]) Result[A, String]) Result[A, String], do: fold_from(bucket, prefix, first, f, None)
+
+fn fold_from[A](bucket: Bucket, prefix: String, so_far: A, f: fn(A, List[Object]) Result[A, String], from: Option[String]) Result[A, String] do
+  more = match from do
+    Some(token) -> [("continuation-token", token)]
+    None -> []
+  end
+  # Keys can have characters that XML cannot, so they come encoded.
+  query = more + [("encoding-type", "url"), ("list-type", "2"), ("prefix", prefix)]
+  response = answer(bucket, "", http.send(request(bucket, "GET", "", query, [], Some(b""))?))?
+  text = strings.from_bytes(response.body)?
+  now = f(so_far, objects(text)?)?
+  match (tag(text, "IsTruncated"), tag(text, "NextContinuationToken")) do
+    (Some("true"), Some(next_token)) -> fold_from(bucket, prefix, now, f, Some(next_token))
+    _ -> Ok(now)
+  end
+end
+
+fn objects(text: String) Result[List[Object], String] do
+  strings.split(text, "<Contents>") |> lists.drop(1) |> lists.map(part -> do
+    found = (tag(part, "Key"), options.then(tag(part, "Size"), strings.parse_int), options.then(tag(part, "LastModified"), time.parse_iso))
+    match found do
+      (Some(key), Some(size), Some(changed)) -> Ok(Object(key: urls.decode(strings.replace(key, "+", " ")), size:, changed:, etag: strings.replace(options.unwrap_or(tag(part, "ETag"), ""), "\"", "")))
+      _ -> Err("the storage sent a list that this does not understand")
+    end
+  end) |> results.all
+end
+
+# The content of the first tag with this name. The answers are flat and made by machines, so this is enough.
+fn tag(text: String, name: String) Option[String] do
+  _, rest = strings.split_once(text, "<#{name}>")?
+  inside, _ = strings.split_once(rest, "</#{name}>")?
+  Some(inside |> strings.replace("&lt;", "<") |> strings.replace("&gt;", ">") |> strings.replace("&quot;", "\"") |> strings.replace("&#34;", "\"") |> strings.replace("&apos;", "'") |> strings.replace("&#39;", "'") |> strings.replace("&amp;", "&"))
+end
+
+# ---- requests
+
+UNSIGNED = "UNSIGNED-PAYLOAD"
+
+# Without `body`, somebody else adds it, and nobody signs it.
+fn request(bucket: Bucket, method: String, key: String, query: List[(String, String)], more: List[(String, String)], body: Option[Bytes]) Result[Outgoing, String] do
+  # Without a key, these would be about the whole bucket.
+  if key == "" and query == [] do return Err("a key cannot be empty") end
+  # On the way, `a/../b` can become `b`, which may even be in another bucket.
+  if lists.any(strings.split(key, "/"), part -> part == "." or part == "..") do return Err("the key #{key} has a part that is `.` or `..`") end
+  base, host, path = place_of(bucket, key)
+  stamp = stamp_of(time.now())
+  hash = match body do
+    Some(data) -> bytes.to_hex(crypto.sha256(data))
+    None -> UNSIGNED
+  end
+  token = match bucket.session_token do
+    Some(token) -> [("x-amz-security-token", token)]
+    None -> []
+  end
+  own = [("x-amz-content-sha256", hash), ("x-amz-date", stamp)] + token
+  signed = [("host", host)] + more + own |> lists.sort
+  signature = sign(bucket, stamp, method, path, query, signed, hash)
+  names = lists.map(signed, h -> h[0]) |> lists.join(";")
+  authorization = "AWS4-HMAC-SHA256 Credential=#{bucket.access_key}/#{scope_of(bucket, stamp)}, SignedHeaders=#{names}, Signature=#{signature}"
+  mark = if query == [] do "" else "?" + query_text(query) end
+  Ok(http.Outgoing(method:, url: base + path + mark, headers: more + own + [("authorization", authorization)], body: options.unwrap_or(body, b""), timeout: bucket.timeout, follow: false))
+end
+
+# What a URL begins with, the host, and the path of an object.
+fn place_of(bucket: Bucket, key: String) (String, String, String) do
+  scheme, rest = options.unwrap_or(strings.split_once(bucket.endpoint, "://"), ("https", bucket.endpoint))
+  host = options.unwrap_or(lists.first(strings.split(rest, "/")), rest)
+  path = "/" + lists.join(lists.map(strings.split(key, "/"), urls.encode), "/")
+  if bucket.in_host do
+    host = "#{bucket.name}.#{host}"
+    ("#{scheme}://#{host}", host, path)
+  else
+    ("#{scheme}://#{host}", host, "/#{urls.encode(bucket.name)}#{path}")
+  end
+end
+
+fn query_text(query: List[(String, String)]) String, do: lists.map(query, q -> "#{urls.encode(q[0])}=#{urls.encode(q[1])}") |> lists.join("&")
+
+fn stamp_of(now: Int) String, do: regex.replace(time.to_iso(now), r"[-:]|\.[0-9]+", "")
+
+fn scope_of(bucket: Bucket, stamp: String) String, do: "#{strings.slice(stamp, 0, 8)}/#{bucket.region}/s3/aws4_request"
+
+# https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv-create-signed-request.html
+fn sign(bucket: Bucket, stamp: String, method: String, path: String, query: List[(String, String)], headers: List[(String, String)], hash: String) String do
+  lines = lists.map(headers, h -> "#{h[0]}:#{strings.trim(h[1])}\n") |> lists.join("")
+  names = lists.map(headers, h -> h[0]) |> lists.join(";")
+  whole = lists.join([method, path, query_text(lists.sort(query)), lines, names, hash], "\n")
+  scope = scope_of(bucket, stamp)
+  text = lists.join(["AWS4-HMAC-SHA256", stamp, scope, bytes.to_hex(crypto.sha256(strings.bytes(whole)))], "\n")
+  key = lists.reduce(strings.split(scope, "/"), strings.bytes("AWS4" + bucket.secret_key), (key, part) -> crypto.hmac(key, strings.bytes(part)))
+  bytes.to_hex(crypto.hmac(key, strings.bytes(text)))
+end
+
+# ---- answers
+
+fn status_of(response: Result[Response, String]) Int, do: results.ok(response) |> options.map(r -> r.status) |> options.unwrap_or(0)
+
+fn code_of(response: Result[Response, String]) Option[String], do: results.ok(response) |> options.then(r -> results.ok(strings.from_bytes(r.body))) |> options.then(text -> tag(text, "Code"))
+
+fn answer(bucket: Bucket, key: String, response: Result[Response, String]) Result[Response, String] do
+  got = response?
+  if got.status >= 200 and got.status < 300 do return Ok(got) end
+  text = strings.from_bytes(got.body) |> results.unwrap_or("")
+  why = lists.join(options.all([tag(text, "Code"), tag(text, "Message")]) |> options.unwrap_or([]), ": ")
+  Err("#{bucket.name}/#{key}: #{if why == "" do "the storage answered with status #{got.status}" else why end}")
+end
