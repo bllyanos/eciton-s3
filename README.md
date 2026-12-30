@@ -1,4 +1,4 @@
-# tetramorium-s3
+# tm-s3
 
 Files in Amazon S3, Cloudflare R2 and other object storage that speaks the same protocol, for
 [Tetramorium](https://github.com/bllyanos/tetramorium-lang).
@@ -8,7 +8,7 @@ Files in Amazon S3, Cloudflare R2 and other object storage that speaks the same 
 ## Installation
 
 ```sh
-terium add github.com/bllyanos/tetramorium-s3
+terium add github.com/bllyanos/tm-s3
 ```
 
 ## Usage
