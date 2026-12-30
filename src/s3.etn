@@ -1,7 +1,7 @@
 # Files in Amazon S3, Cloudflare R2, and every other storage that speaks the same protocol. A file there is an *object*
 # in a *bucket*, and its name is a *key*, like `photos/1.jpg`.
 #
-# ```terium
+# ```eciton
 # #| import s3
 # fn work(bucket: Bucket) Result[Void, String] do
 #   s3.put(bucket, "notes/1.txt", b"hello", "text/plain")?

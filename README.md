@@ -1,19 +1,19 @@
-# tm-s3
+# eciton-s3
 
 Files in Amazon S3, Cloudflare R2 and other object storage that speaks the same protocol, for
-[Tetramorium](https://github.com/bllyanos/tetramorium-lang).
+[Eciton](https://github.com/bllyanos/eciton-lang).
 
-**Status: experimental**, like Tetramorium itself. The API can change with every version. It needs Tetramorium 0.7.
+**Status: experimental**, like Eciton itself. The API can change with every version. It needs Eciton 0.7.
 
 ## Installation
 
 ```sh
-terium add github.com/bllyanos/tm-s3
+eciton add github.com/bllyanos/eciton-s3
 ```
 
 ## Usage
 
-```terium
+```eciton
 import io
 import s3
 
@@ -58,7 +58,7 @@ end
 ## Development
 
 ```sh
-terium test      # the signatures, with the examples from the documentation of AWS
+eciton test      # the signatures, with the examples from the documentation of AWS
 ./test.sh        # everything, with SeaweedFS and Garage in Docker
 ```
 

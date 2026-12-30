@@ -1,10 +1,10 @@
 #!/bin/sh
 # Runs all tests with two storages, SeaweedFS and Garage, in temporary containers that are removed afterwards.
 #
-# Environment variables: TERIUM is the Tetramorium executable, and CPUS the cores to use, like `11` or `0-3`.
+# Environment variables: ECITON is the Eciton executable, and CPUS the cores to use, like `11` or `0-3`.
 set -e
 cd "$(dirname "$0")"
-terium=$(command -v "${TERIUM:-terium}")
+eciton=$(command -v "${ECITON:-eciton}")
 work=$(mktemp -d)
 one=s3-weed-$$ two=s3-garage-$$
 trap 'docker rm -f -v "$one" "$two" >/dev/null 2>&1; rm -rf "$work"' EXIT
@@ -45,5 +45,5 @@ tries=0
 until curl -s -o /dev/null "http://127.0.0.1:$(port "$one" 8333)/"; do tries=$((tries + 1)); [ $tries -lt 100 ] || exit 1; sleep 0.3; done
 
 export S3_KEY=$key S3_SECRET=$secret S3_MUST=1 S3_MANY=1
-echo "SeaweedFS"; S3_ENDPOINT="http://127.0.0.1:$(port "$one" 8333)" ${CPUS:+taskset -c $CPUS} "$terium" test
-echo "Garage"; S3_ENDPOINT="http://127.0.0.1:$(port "$two" 3900)" S3_REGION=garage ${CPUS:+taskset -c $CPUS} "$terium" test
+echo "SeaweedFS"; S3_ENDPOINT="http://127.0.0.1:$(port "$one" 8333)" ${CPUS:+taskset -c $CPUS} "$eciton" test
+echo "Garage"; S3_ENDPOINT="http://127.0.0.1:$(port "$two" 3900)" S3_REGION=garage ${CPUS:+taskset -c $CPUS} "$eciton" test
