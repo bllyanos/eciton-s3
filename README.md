@@ -50,7 +50,8 @@ end
 
 ## Good to know
 
-- **Keys can have any character**, also spaces. Only parts that are `.` or `..` are refused, as `a/../b` may end up somewhere else.
+- **Keys can have any character**, also spaces. Only parts that are `.` or `..` are refused, as `a/../b` may end up somewhere else,
+  and so is an empty key. `url` and `upload_url` crash with such a key, so check the names that users choose.
 - **Links are calculated**, without asking the storage. They work for seven days at most.
 - **A download that fails** leaves nothing behind, and does not touch a file that was there.
 - **Not included**: uploads in parts, so 5 GB is the most for one file, and settings of buckets.

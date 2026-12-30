@@ -127,6 +127,10 @@ pub fn upload_url(bucket: Bucket, key: String, lifetime: Int) String, do: signed
 
 ## A link for any method, as if it was made at this moment. This is for tests.
 pub fn signed_url(bucket: Bucket, method: String, key: String, lifetime: Int, now: Int) String do
+  match checked(key) do
+    Ok(_) -> None
+    Err(why) -> panic("s3: #{why}")
+  end
   base, host, path = place_of(bucket, key)
   stamp = stamp_of(now)
   most = 604_800
@@ -193,11 +197,16 @@ end
 UNSIGNED = "UNSIGNED-PAYLOAD"
 
 # Without `body`, somebody else adds it, and nobody signs it.
-fn request(bucket: Bucket, method: String, key: String, query: List[(String, String)], more: List[(String, String)], body: Option[Bytes]) Result[Outgoing, String] do
-  # Without a key, these would be about the whole bucket.
-  if key == "" and query == [] do return Err("a key cannot be empty") end
+fn checked(key: String) Result[Void, String] do
+  # Without a key, a request is about the whole bucket.
+  if key == "" do return Err("a key cannot be empty") end
   # On the way, `a/../b` can become `b`, which may even be in another bucket.
   if lists.any(strings.split(key, "/"), part -> part == "." or part == "..") do return Err("the key #{key} has a part that is `.` or `..`") end
+  Ok()
+end
+
+fn request(bucket: Bucket, method: String, key: String, query: List[(String, String)], more: List[(String, String)], body: Option[Bytes]) Result[Outgoing, String] do
+  if key != "" or query == [] do checked(key)? end
   base, host, path = place_of(bucket, key)
   stamp = stamp_of(time.now())
   hash = match body do
