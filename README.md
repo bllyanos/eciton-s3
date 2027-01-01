@@ -3,7 +3,7 @@
 Files in Amazon S3, Cloudflare R2 and other object storage that speaks the same protocol, for
 [Eciton](https://github.com/bllyanos/eciton-lang).
 
-**Status: experimental**, like Eciton itself. The API can change with every version. It needs Eciton 0.10.
+**Status: experimental**, like Eciton itself. The API can change with every version. It needs Eciton 0.11.
 
 ## Installation
 
