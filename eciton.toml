@@ -1,7 +1,7 @@
 [package]
 name = "s3"
-version = "0.6.0"
-eciton = "0.12"
+version = "0.7.0"
+eciton = "0.13"
 description = "Files in Amazon S3, Cloudflare R2 and other object storage for Eciton"
 license = "MIT OR Apache-2.0"
 repository = "github.com/bllyanos/eciton-s3"
